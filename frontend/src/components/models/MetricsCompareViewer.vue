@@ -11,7 +11,7 @@
     <div v-else class="space-y-6">
       <div class="flex items-center justify-between pb-3 border-b border-gray-200">
         <span class="text-sm font-semibold text-gray-800">{{ $t('models.versionComparison.metricsTab') }}</span>
-        <el-tag size="small" type="info" effect="plain">{{ metricList.length }} {{ $t('models.versionComparison.metricsFound').replace('{count}', '') }}</el-tag>
+        <el-tag size="small" type="info" effect="plain">{{ $t('models.versionComparison.metricsFound', { count: metricList.length }) }}</el-tag>
       </div>
 
       <!-- Metrics Table -->
@@ -19,7 +19,7 @@
         <table class="w-full text-left text-sm">
           <thead class="bg-gray-50 border-b border-gray-200 text-xs text-gray-500 uppercase">
             <tr>
-              <th class="px-4 py-2.5">Metric</th>
+              <th class="px-4 py-2.5">{{ $t('models.versionComparison.metric') }}</th>
               <th class="px-4 py-2.5 w-1/4">{{ versionALabel || $t('models.versionComparison.versionALabel') }}</th>
               <th class="px-4 py-2.5 w-1/4">{{ versionBLabel || $t('models.versionComparison.versionBLabel') }}</th>
               <th class="px-4 py-2.5 w-1/4">{{ $t('models.versionComparison.metricsDelta') }}</th>
@@ -57,7 +57,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, nextTick, onUnmounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as echarts from 'echarts'
 
@@ -117,8 +117,8 @@ const metricList = computed(() => {
       name: key,
       valA,
       valB,
-      valAFormatted: valA !== undefined ? String(valA) : 'N/A',
-      valBFormatted: valB !== undefined ? String(valB) : 'N/A',
+      valAFormatted: valA !== undefined ? String(valA) : t('models.versionComparison.unavailable'),
+      valBFormatted: valB !== undefined ? String(valB) : t('models.versionComparison.unavailable'),
       numA: !isNaN(numA) ? numA : null,
       numB: !isNaN(numB) ? numB : null,
       delta,
@@ -152,7 +152,7 @@ const renderChart = () => {
         axisPointer: { type: 'shadow' }
       },
       legend: {
-        data: [props.versionALabel || 'Version A', props.versionBLabel || 'Version B'],
+        data: [props.versionALabel || t('models.versionComparison.versionALabel'), props.versionBLabel || t('models.versionComparison.versionBLabel')],
         bottom: 0
       },
       grid: {
@@ -172,13 +172,13 @@ const renderChart = () => {
       },
       series: [
         {
-          name: props.versionALabel || 'Version A',
+          name: props.versionALabel || t('models.versionComparison.versionALabel'),
           type: 'bar',
           data: seriesA,
           itemStyle: { color: '#6366f1' }
         },
         {
-          name: props.versionBLabel || 'Version B',
+          name: props.versionBLabel || t('models.versionComparison.versionBLabel'),
           type: 'bar',
           data: seriesB,
           itemStyle: { color: '#10b981' }
@@ -192,18 +192,14 @@ const renderChart = () => {
   }
 }
 
-watch(chartData, () => {
-  nextTick(renderChart)
-})
-
-onMounted(() => {
-  nextTick(renderChart)
-})
-
-onUnmounted(() => {
-  if (chartInstance) {
-    chartInstance.dispose()
+watch(chartRef, (container, _, onCleanup) => {
+  if (!container) return
+  renderChart()
+  onCleanup(() => {
+    chartInstance?.dispose()
     chartInstance = null
-  }
-})
+  })
+}, { flush: 'post' })
+
+watch([chartData, () => props.versionALabel, () => props.versionBLabel], renderChart, { flush: 'post' })
 </script>

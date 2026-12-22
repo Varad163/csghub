@@ -1,3 +1,4 @@
+import { init } from "echarts"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import { mount } from "@vue/test-utils"
 import { nextTick } from "vue"
@@ -23,10 +24,10 @@ vi.mock("element-plus", () => ({
 }))
 
 vi.mock("echarts", () => ({
-  init: () => ({
+  init: vi.fn(() => ({
     setOption: vi.fn(),
     dispose: vi.fn()
-  })
+  }))
 }))
 
 const { fetchApiMock } = vi.hoisted(() => ({
@@ -66,13 +67,6 @@ const V10_COMMIT = {
   message: "v1.0 branch commit"
 }
 
-const TAG_COMMIT = {
-  id: "fff999eee888ddd777",
-  author_name: "Release Author",
-  committer_date: "2026-09-15T10:00:00Z",
-  message: "Release tag commit"
-}
-
 const MAIN_CONFIG = {
   architectures: ["LlamaForCausalLM"],
   hidden_size: 4096,
@@ -85,27 +79,9 @@ const V10_CONFIG = {
   metrics: { accuracy: 88.1, f1: 80.0 }
 }
 
-// Repo-level git tags returned by GET /models/{ns}/{name}/tags
-// These are git refs (no category/scope) unlike global taxonomy /tags
-const GIT_TAGS = [
-  { name: "v1.0-release" },
-  { name: "v0.9-beta" }
-]
-
-// Taxonomy tags from the global /tags endpoint — must NEVER be used as git refs
-const TAXONOMY_TAGS = [
-  { name: "text-generation", category: "task", scope: "model" },
-  { name: "pytorch", category: "framework", scope: "model" }
-]
-
 // ── Default mock factory ──────────────────────────────────────────────────────
 
 const createDefaultFetchMock = () => async (url) => {
-  // Global taxonomy /tags — must never be called by CompareVersionsModal
-  if (url === "/tags" || url.endsWith("api/v1/tags")) {
-    return jsonResponse({ data: { data: TAXONOMY_TAGS } })
-  }
-
   // Repo-level branches
   if (url.endsWith("/branches") || url.includes("/branches?")) {
     return jsonResponse({
@@ -113,20 +89,13 @@ const createDefaultFetchMock = () => async (url) => {
     })
   }
 
-  // Repo-level git tags (GET /models/{ns}/{name}/tags)
-  if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-    return jsonResponse({ data: { data: GIT_TAGS } })
-  }
-
   // /last_commit endpoint
   if (url.includes("/last_commit")) {
     const ref = new URLSearchParams(url.split("?")[1] || "").get("ref")
     if (ref === "main") return jsonResponse({ data: { data: MAIN_COMMIT } })
     if (ref === "v1.0") return jsonResponse({ data: { data: V10_COMMIT } })
-    if (ref === "v1.0-release") return jsonResponse({ data: { data: TAG_COMMIT } })
     if (ref === MAIN_COMMIT.id) return jsonResponse({ data: { data: MAIN_COMMIT } })
     if (ref === V10_COMMIT.id) return jsonResponse({ data: { data: V10_COMMIT } })
-    if (ref === TAG_COMMIT.id) return jsonResponse({ data: { data: TAG_COMMIT } })
     return jsonResponse({ error: { msg: `Unknown ref ${ref}` }, status: 404 })
   }
 
@@ -138,9 +107,6 @@ const createDefaultFetchMock = () => async (url) => {
     }
     if (ref === "v1.0" || ref === V10_COMMIT.id) {
       return jsonResponse({ data: { data: { commits: [V10_COMMIT] } } })
-    }
-    if (ref === "v1.0-release" || ref === TAG_COMMIT.id) {
-      return jsonResponse({ data: { data: { commits: [TAG_COMMIT] } } })
     }
     return jsonResponse({ error: { msg: `Unknown ref ${ref}` }, status: 400 })
   }
@@ -216,117 +182,126 @@ describe("CompareVersionsModal", () => {
     expect(wrapper.vm).toBeDefined()
   })
 
-  // ── Global /tags must never be called ─────────────────────────────────────
-
-  it("does not call the global /tags taxonomy endpoint", async () => {
-    createWrapper()
+  it("uses only branches and a bounded history for the preferred branch", async () => {
+    const branches = Array.from({ length: 100 }, (_, i) => ({ name: `feature/${i}` }))
+    const commits = Array.from({ length: 30 }, (_, i) => ({ id: String(i + 10000000) }))
+    fetchApiMock.mockImplementation(async url => {
+      if (url.endsWith("/branches")) return jsonResponse({ data: { data: branches } })
+      if (url.includes("/commits?")) return jsonResponse({ data: { data: { commits } } })
+      return jsonResponse({ data: { data: MAIN_COMMIT } })
+    })
+    const wrapper = createWrapper({ currentBranch: "feature/2" })
     await settle()
     const urls = fetchApiMock.mock.calls.map(([url]) => url)
-    // Global taxonomy /tags has no namespace/name path segment
-    expect(urls.some((url) => url === "/tags" || /\/api\/v1\/tags$/.test(url))).toBe(false)
+    expect(urls.some(url => /\/tags(?:\?|$)/.test(url))).toBe(false)
+    expect(urls.filter(url => url.includes("/commits?"))).toEqual([
+      "/models/test-user/test-model/commits?ref=feature%2F2&page=1&per=20"
+    ])
+    expect(wrapper.vm.versionOptions.filter(o => o.type === "commit")).toHaveLength(20)
+    expect(wrapper.vm.versionOptions.every(o => ["branch", "commit"].includes(o.type))).toBe(true)
   })
 
-  it("never uses taxonomy tag values (text-generation, pytorch) as Git refs", async () => {
-    const wrapper = createWrapper()
-    await settle()
-    const urls = fetchApiMock.mock.calls.map(([url]) => url)
-    expect(
-      urls.some((u) => u.includes("ref=text-generation") || u.includes("ref=pytorch"))
-    ).toBe(false)
-    expect(wrapper.vm.versionOptions.map((o) => o.value)).not.toContain("text-generation")
-    expect(wrapper.vm.versionOptions.map((o) => o.value)).not.toContain("pytorch")
-  })
-
-  // ── Version dropdown contents ─────────────────────────────────────────────
-
-  it("builds dropdown with branches, repo-level git tags, and one commit option", async () => {
-    const wrapper = createWrapper()
-    await settle()
-
-    const types = wrapper.vm.versionOptions.map((o) => o.type)
-    expect(types).toContain("branch")
-    expect(types).toContain("tag")
-    expect(types).toContain("commit")
-  })
-
-  it("includes git tag refs from the repo /tags endpoint as valid git refs", async () => {
-    const wrapper = createWrapper()
-    await settle()
-
-    const tagOpts = wrapper.vm.versionOptions.filter((o) => o.type === "tag")
-    expect(tagOpts.length).toBeGreaterThan(0)
-    expect(tagOpts.map((o) => o.value)).toContain("v1.0-release")
-  })
-
-  it("does not include taxonomy tags (which have category/scope) in version options", async () => {
-    fetchApiMock.mockImplementation(async (url) => {
-      if (url.endsWith("/branches") || url.includes("/branches?")) {
-        return jsonResponse({ data: { data: [{ name: "main" }] } })
+  it("defaults to an earlier revision and loads its files in a single-branch repo", async () => {
+    const fallback = createDefaultFetchMock()
+    fetchApiMock.mockImplementation(url => {
+      if (url.endsWith("/branches")) return jsonResponse({ data: { data: [{ name: "main" }] } })
+      if (url.includes("/commits?")) {
+        return jsonResponse({ data: { data: { commits: [MAIN_COMMIT, V10_COMMIT] } } })
       }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        // Tags endpoint returns taxonomy tags (with category/scope) — should be filtered out
-        return jsonResponse({ data: { data: TAXONOMY_TAGS } })
-      }
-      if (url.includes("/last_commit")) {
-        return jsonResponse({ data: { data: MAIN_COMMIT } })
-      }
-      if (url.includes("/blob/")) return jsonResponse({ error: { msg: "not found" }, status: 404 })
-      return jsonResponse({ error: { msg: "unhandled" }, status: 500 })
+      return fallback(url)
     })
+    const wrapper = createWrapper({ name: "model-undefined" })
+    await settle()
+    expect(wrapper.vm.versionA).toBe("main")
+    expect(wrapper.vm.versionB).toBe(V10_COMMIT.id)
+    expect(wrapper.vm.versionOptions.map(o => o.value)).toContain(V10_COMMIT.id)
+    expect(wrapper.vm.dataB.config).toEqual(V10_CONFIG)
+    expect(wrapper.vm.dataB.readme).toContain(V10_COMMIT.id)
+  })
 
+  it("loads the newly selected branch history and retains the opposite SHA", async () => {
     const wrapper = createWrapper()
     await settle()
-
-    const values = wrapper.vm.versionOptions.map((o) => o.value)
-    expect(values).not.toContain("text-generation")
-    expect(values).not.toContain("pytorch")
+    wrapper.vm.versionB = MAIN_COMMIT.id
+    wrapper.vm.versionA = "v1.0"
+    wrapper.vm.handleVersionChange("v1.0")
+    await settle()
+    expect(wrapper.vm.allCommits).toEqual([V10_COMMIT])
+    expect(wrapper.vm.versionOptions.map(o => o.value)).toEqual(
+      expect.arrayContaining([MAIN_COMMIT.id, V10_COMMIT.id])
+    )
   })
 
-  it("does not fetch per-branch commit histories — uses /last_commit for commit option", async () => {
-    createWrapper()
+  it("keeps branches usable when history fails and retries on refresh", async () => {
+    const fallback = createDefaultFetchMock()
+    fetchApiMock.mockImplementation(url => url.includes("/commits?")
+      ? jsonResponse({ error: { msg: "unavailable" }, status: 500 })
+      : fallback(url))
+    const wrapper = createWrapper()
     await settle()
-
-    const commitListCalls = fetchApiMock.mock.calls
-      .map(([url]) => url)
-      .filter((url) => url.includes("/commits?") && !url.includes("per=1"))
-    // No bulk commit list fetches at open time
-    expect(commitListCalls).toHaveLength(0)
-
-    const lastCommitCalls = fetchApiMock.mock.calls
-      .map(([url]) => url)
-      .filter((url) => url.includes("/last_commit"))
-    expect(lastCommitCalls.length).toBeGreaterThanOrEqual(1)
+    expect(wrapper.vm.commitsError).toBeTruthy()
+    expect(wrapper.vm.dataA.commitId).toBe(MAIN_COMMIT.id)
+    fetchApiMock.mockImplementation(fallback)
+    wrapper.vm.retryCurrentRequest()
+    await settle()
+    expect(wrapper.vm.commitsError).toBe("")
+    expect(wrapper.vm.allCommits).toEqual([MAIN_COMMIT])
   })
 
-  it("keeps total request count low for large repositories (no per-branch bulk fetches)", async () => {
-    const manyBranches = Array.from({ length: 12 }, (_, i) => ({ name: `branch-${i}` }))
-
-    fetchApiMock.mockImplementation(async (url) => {
-      if (url.endsWith("/branches") || url.includes("/branches?")) {
-        return jsonResponse({ data: { data: manyBranches } })
-      }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        return jsonResponse({ data: { data: [] } })
-      }
-      if (url.includes("/last_commit")) {
-        return jsonResponse({ data: { data: MAIN_COMMIT } })
-      }
-      if (url.includes("/blob/")) return jsonResponse({ error: { msg: "not found" }, status: 404 })
-      return jsonResponse({ error: { msg: "unhandled" }, status: 500 })
-    })
-
-    createWrapper({ currentBranch: "branch-0" })
+  it("ignores a late branch history after switching back", async () => {
+    let complete
+    const fallback = createDefaultFetchMock()
+    fetchApiMock.mockImplementation(url => url.includes("/commits?ref=v1.0")
+      ? new Promise(resolve => { complete = resolve })
+      : fallback(url))
+    const wrapper = createWrapper()
     await settle()
+    wrapper.vm.versionA = "v1.0"
+    wrapper.vm.handleVersionChange("v1.0")
+    wrapper.vm.versionA = "main"
+    wrapper.vm.handleVersionChange("main")
+    await settle()
+    complete(jsonResponse({ data: { data: { commits: [V10_COMMIT] } } }))
+    await settle()
+    expect(wrapper.vm.allCommits).toEqual([MAIN_COMMIT])
+  })
 
-    const total = fetchApiMock.mock.calls.length
-    // 1 branches + 1 tags + 1 last_commit + ~8 blobs (2 versions × 4 files) = ~11
-    // Crucially NOT 12×20 = 240
-    expect(total).toBeLessThan(25)
+  it("provides the same comparison keys in all three locales", async () => {
+    const locales = await Promise.all([
+      import("@/locales/en_js/models.js"),
+      import("@/locales/zh_js/models.js"),
+      import("@/locales/zh_hant_js/models.js")
+    ])
+    const keys = locales.map(({ models }) => Object.keys(models.versionComparison).sort())
+    expect(keys[1]).toEqual(keys[0])
+    expect(keys[2]).toEqual(keys[0])
+  })
 
-    const bulkCommitCalls = fetchApiMock.mock.calls
-      .map(([url]) => url)
-      .filter((url) => url.includes("/commits?") && !url.includes("per=1"))
-    expect(bulkCommitCalls).toHaveLength(0)
+  it("recreates the chart on the new element after refresh", async () => {
+    const wrapper = mount(MetricsCompareViewer, { props: { metricsA: { score: 1 } } })
+    await settle()
+    const original = wrapper.vm.chartRef
+    const chart = init.mock.results.at(-1).value
+    await wrapper.setProps({ loading: true })
+    expect(chart.dispose).toHaveBeenCalledOnce()
+    await wrapper.setProps({ loading: false, metricsA: { score: 2 } })
+    await settle()
+    expect(wrapper.vm.chartRef).not.toBe(original)
+    expect(init).toHaveBeenLastCalledWith(wrapper.vm.chartRef)
+    expect(init.mock.results.at(-1).value.setOption.mock.calls.at(-1)[0].series[0].data).toEqual([2])
+    wrapper.unmount()
+  })
+
+  it("resolves rendered images against the displayed revision only", async () => {
+    const raw = '![diagram](images/a.png) <img src="b.png"> ![web](https://example.org/c.png)'
+    const wrapper = mount(ReadmeDiffViewer, { props: {
+      repoPath: "models/user/model", refA: "main", refB: V10_COMMIT.id, readmeA: raw, readmeB: raw
+    } })
+    expect(wrapper.vm.renderedReadme).toContain(`/models/user/model/resolve/${V10_COMMIT.id}/images/a.png`)
+    expect(wrapper.vm.renderedReadme).toContain("![web](https://example.org/c.png)")
+    expect(wrapper.vm.readmeB).toEqual(raw)
+    await wrapper.setProps({ readmeB: null })
+    expect(wrapper.vm.renderedReadme).toContain('/models/user/model/resolve/main/b.png')
   })
 
   it("pre-selects currentBranch as versionA and a different branch as versionB", async () => {
@@ -361,31 +336,7 @@ describe("CompareVersionsModal", () => {
     expect(wrapper.vm.dataA.metrics).toEqual(MAIN_CONFIG.metrics)
   })
 
-  // ── Tag comparison ────────────────────────────────────────────────────────
-
-  it("correctly compares using a git tag ref", async () => {
-    const wrapper = createWrapper()
-    await settle()
-
-    fetchApiMock.mockClear()
-
-    // Switch versionA to the tag ref
-    wrapper.vm.versionA = "v1.0-release"
-    wrapper.vm.versionB = "main"
-    wrapper.vm.handleVersionChange()
-    await settle()
-
-    const lastCommitCalls = fetchApiMock.mock.calls
-      .map(([url]) => url)
-      .filter((url) => url.includes("/last_commit") && url.includes("v1.0-release"))
-    expect(lastCommitCalls.length).toBeGreaterThan(0)
-
-    expect(wrapper.vm.dataA.commitId).toBe(TAG_COMMIT.id)
-    expect(wrapper.vm.dataA.author).toBe("Release Author")
-    expect(wrapper.vm.comparisonError).toBe("")
-  })
-
-  // ── Commit comparison ─────────────────────────────────────────────────────
+  // ── Commit comparison ────────────────────────────────────────────────────────
 
   it("correctly compares using a commit SHA ref", async () => {
     const wrapper = createWrapper()
@@ -407,7 +358,7 @@ describe("CompareVersionsModal", () => {
 
   // ── Real API responses, no fabricated data ────────────────────────────────
 
-  it("populates comparison state from real API responses — no fabricated fallbacks", async () => {
+  it("populates comparison state from API fixtures — no fabricated fallbacks", async () => {
     const wrapper = createWrapper()
     await settle()
 
@@ -482,23 +433,11 @@ describe("CompareVersionsModal", () => {
   })
 
   it("shows comparisonError when commit and blob APIs all fail — no fallback data", async () => {
-    let lastCommitCallCount = 0
     fetchApiMock.mockImplementation(async (url) => {
       if (url.endsWith("/branches") || url.includes("/branches?")) {
         return jsonResponse({ data: { data: [{ name: "main" }, { name: "v1.0" }] } })
       }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        return jsonResponse({ data: { data: [] } })
-      }
-      // Allow the first last_commit call (to populate commit option in dropdown)
-      if (url.includes("/last_commit")) {
-        lastCommitCallCount++
-        if (lastCommitCallCount === 1) {
-          return jsonResponse({ data: { data: MAIN_COMMIT } })
-        }
-        // Subsequent calls during comparison: fail
-        return jsonResponse({ error: { msg: "comparison backend failed" }, status: 500 })
-      }
+
       return jsonResponse({ error: { msg: "comparison backend failed" }, status: 500 })
     })
 
@@ -518,9 +457,6 @@ describe("CompareVersionsModal", () => {
     fetchApiMock.mockImplementation(async (url) => {
       if (url.endsWith("/branches") || url.includes("/branches?")) {
         return jsonResponse({ data: { data: [{ name: "main" }, { name: "v1.0" }] } })
-      }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        return jsonResponse({ data: { data: [] } })
       }
       if (url.includes("/last_commit")) {
         const ref = new URLSearchParams(url.split("?")[1] || "").get("ref")
@@ -547,12 +483,9 @@ describe("CompareVersionsModal", () => {
 
   // ── Empty repository ──────────────────────────────────────────────────────
 
-  it("shows no-versions warning for a repository with zero branches or tags", async () => {
+  it("shows no-versions warning for a repository with zero branches", async () => {
     fetchApiMock.mockImplementation(async (url) => {
       if (url.endsWith("/branches") || url.includes("/branches?")) {
-        return jsonResponse({ data: { data: [] } })
-      }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
         return jsonResponse({ data: { data: [] } })
       }
       return jsonResponse({ error: { msg: "unhandled" }, status: 500 })
@@ -575,9 +508,6 @@ describe("CompareVersionsModal", () => {
     fetchApiMock.mockImplementation(async (url) => {
       if (url.endsWith("/branches") || url.includes("/branches?")) {
         return jsonResponse({ data: { data: [{ name: "main" }, { name: "v1.0" }] } })
-      }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        return jsonResponse({ data: { data: [] } })
       }
       if (url.includes("/last_commit")) {
         const ref = new URLSearchParams(url.split("?")[1] || "").get("ref")
@@ -633,9 +563,6 @@ describe("CompareVersionsModal", () => {
     fetchApiMock.mockImplementation(async (url) => {
       if (url.endsWith("/branches") || url.includes("/branches?")) {
         return jsonResponse({ data: { data: [{ name: "main" }, { name: "v1.0" }] } })
-      }
-      if (url.match(/\/models\/[^/]+\/[^/]+\/tags$/)) {
-        return jsonResponse({ data: { data: [] } })
       }
       if (url.includes("/last_commit")) {
         return jsonResponse({ data: { data: MAIN_COMMIT } })
@@ -701,7 +628,7 @@ describe("CompareVersionsModal", () => {
 
   // ── i18n key existence ────────────────────────────────────────────────────
 
-  it("exports all required models.versionComparison.* locale keys including tagType", async () => {
+  it("exports all required models.versionComparison.* locale keys", async () => {
     const { models } = await import("@/locales/en_js/models.js")
     const vc = models.versionComparison
     expect(vc).toBeDefined()
@@ -711,7 +638,6 @@ describe("CompareVersionsModal", () => {
     expect(vc.refreshData).toBe("Refresh Data")
     expect(vc.metricsDelta).toBe("Difference (Δ)")
     expect(vc.branchType).toBe("Branch")
-    expect(vc.tagType).toBe("Tag")
     expect(vc.commitType).toBe("Commit")
   })
 

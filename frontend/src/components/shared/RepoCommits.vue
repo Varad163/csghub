@@ -15,7 +15,7 @@
       <CsgButton
         v-if="repoType === 'model'"
         class="btn btn-secondary-gray btn-sm"
-        name="Compare Versions"
+        :name="$t('models.versionComparison.compare')"
         svgName="git-compare"
         @click="compareModalVisible = true"
       />

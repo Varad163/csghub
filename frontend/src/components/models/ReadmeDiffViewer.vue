@@ -13,7 +13,7 @@
         type="warning"
         :closable="false"
         show-icon
-        :title="$t('models.versionComparison.versionANoConfig')"
+        :title="$t('models.versionComparison.versionANoReadme')"
         class="mb-2"
       />
       <el-alert
@@ -21,26 +21,26 @@
         type="warning"
         :closable="false"
         show-icon
-        :title="$t('models.versionComparison.versionBNoConfig')"
+        :title="$t('models.versionComparison.versionBNoReadme')"
         class="mb-2"
       />
 
       <!-- Controls -->
       <div class="flex items-center justify-between flex-wrap gap-4 pb-3 border-b border-gray-200">
         <div class="flex items-center gap-2">
-          <span class="text-sm font-medium text-gray-700">Model Card Diff:</span>
+          <span class="text-sm font-medium text-gray-700">{{ $t('models.versionComparison.cardDiff') }}:</span>
           <el-tag size="small" type="success" effect="plain" v-if="summary.additions">
-            +{{ summary.additions }} lines added
+            +{{ $t('models.versionComparison.linesAdded', { count: summary.additions }) }}
           </el-tag>
           <el-tag size="small" type="danger" effect="plain" v-if="summary.deletions">
-            -{{ summary.deletions }} lines removed
+            -{{ $t('models.versionComparison.linesRemoved', { count: summary.deletions }) }}
           </el-tag>
         </div>
 
         <el-radio-group v-model="displayMode" size="small">
-          <el-radio-button value="unified" label="unified">Unified Diff</el-radio-button>
-          <el-radio-button value="split" label="split">Split View</el-radio-button>
-          <el-radio-button value="rendered" label="rendered">Rendered Target</el-radio-button>
+          <el-radio-button value="unified" label="unified">{{ $t('models.versionComparison.unified') }}</el-radio-button>
+          <el-radio-button value="split" label="split">{{ $t('models.versionComparison.split') }}</el-radio-button>
+          <el-radio-button value="rendered" label="rendered">{{ $t('models.versionComparison.rendered') }}</el-radio-button>
         </el-radio-group>
       </div>
 
@@ -68,7 +68,7 @@
         <!-- Version A Column -->
         <div class="border border-gray-200 rounded overflow-hidden">
           <div class="bg-gray-100 px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">
-            Version A (Baseline)
+            {{ $t('models.versionComparison.baselineLabel') }}
           </div>
           <div class="p-4 font-mono text-xs overflow-x-auto bg-gray-900 text-gray-200 max-h-[500px] overflow-y-auto">
             <div
@@ -88,7 +88,7 @@
         <!-- Version B Column -->
         <div class="border border-gray-200 rounded overflow-hidden">
           <div class="bg-gray-100 px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">
-            Version B (Target)
+            {{ $t('models.versionComparison.targetLabel') }}
           </div>
           <div class="p-4 font-mono text-xs overflow-x-auto bg-gray-900 text-gray-200 max-h-[500px] overflow-y-auto">
             <div
@@ -106,9 +106,9 @@
         </div>
       </div>
 
-      <!-- Rendered Target View -->
+      <!-- Rendered README preview -->
       <div v-else class="p-4 border border-gray-200 rounded bg-white">
-        <MarkdownViewer :content="readmeB || readmeA || ''" />
+        <MarkdownViewer :content="renderedReadme" />
       </div>
     </div>
   </div>
@@ -116,16 +116,28 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import { useI18n } from 'vue-i18n'
-
-const { t } = useI18n()
+import { relativePathToResolvePath } from '../../packs/resolveContent'
 import { diffLines } from 'diff'
 import MarkdownViewer from '../shared/viewers/MarkdownViewer.vue'
 
 const props = defineProps({
+  repoPath: String,
+  refA: String,
+  refB: String,
   readmeA: String,
   readmeB: String,
   loading: Boolean
+})
+
+const renderedReadme = computed(() => {
+  const [repoType, namespace, name] = props.repoPath.split('/')
+  return relativePathToResolvePath(
+    repoType,
+    props.readmeB || props.readmeA,
+    `${namespace}/${name}`,
+    encodeURIComponent(props.readmeB ? props.refB : props.refA),
+    `/${props.repoPath}`
+  )
 })
 
 const displayMode = ref('unified')

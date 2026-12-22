@@ -36,7 +36,7 @@
                   :value="opt.value"
                 >
                   <div class="flex items-center justify-between">
-                    <span class="font-mono text-xs">{{ opt.value }}</span>
+                    <span class="font-mono text-xs">{{ opt.label }}</span>
                     <el-tag size="small" :type="optTagType(opt.type)" class="ml-2">
                       {{ t(`models.versionComparison.${opt.type}Type`) }}
                     </el-tag>
@@ -71,7 +71,7 @@
                   :value="opt.value"
                 >
                   <div class="flex items-center justify-between">
-                    <span class="font-mono text-xs">{{ opt.value }}</span>
+                    <span class="font-mono text-xs">{{ opt.label }}</span>
                     <el-tag size="small" :type="optTagType(opt.type)" class="ml-2">
                       {{ t(`models.versionComparison.${opt.type}Type`) }}
                     </el-tag>
@@ -200,12 +200,15 @@
         <ReadmeDiffViewer
           :readmeA="dataA.readme"
           :readmeB="dataB.readme"
+          :repoPath="apiPrefix"
+          :refA="versionA"
+          :refB="versionB"
           :loading="loadingData"
         />
       </el-tab-pane>
 
       <!-- Performance Metrics Tab -->
-      <el-tab-pane :label="t('models.versionComparison.metricsTab')" name="metrics">
+      <el-tab-pane :label="t('models.versionComparison.metricsTab')" name="metrics" lazy>
         <MetricsCompareViewer
           :metricsA="dataA.metrics"
           :metricsB="dataB.metrics"
@@ -240,7 +243,7 @@
                 <el-tag v-if="commit.id === dataB.commitId" size="small" type="success">{{ t('models.versionComparison.versionBLabel') }}</el-tag>
               </div>
               <div class="text-xs text-gray-500 font-mono mt-1">
-                {{ commit.id?.substring(0, 8) }} by {{ commit.author_name }}
+                {{ commit.id?.substring(0, 8) }} · {{ commit.author_name }}
               </div>
             </el-timeline-item>
           </el-timeline>
@@ -322,18 +325,15 @@ const apiPrefix = computed(() => `${props.repoType}s/${props.namespace}/${props.
 // ── Grouped dropdown options for el-option-group ──────────────────────────────
 const groupedOptions = computed(() => {
   const branches = versionOptions.value.filter((o) => o.type === 'branch')
-  const tags = versionOptions.value.filter((o) => o.type === 'tag')
   const commits = versionOptions.value.filter((o) => o.type === 'commit')
   const groups = []
   if (branches.length) groups.push({ label: t('models.versionComparison.branchType'), options: branches })
-  if (tags.length) groups.push({ label: t('models.versionComparison.tagType'), options: tags })
   if (commits.length) groups.push({ label: t('models.versionComparison.commitType'), options: commits })
   return groups
 })
 
 const optTagType = (type) => {
   if (type === 'branch') return 'primary'
-  if (type === 'tag') return 'warning'
   return 'info'
 }
 
@@ -401,21 +401,52 @@ const resolveVersionOption = (value) => {
   return versionOptions.value.find((opt) => opt.value === value) || { value, type: 'branch', label: value }
 }
 
-/**
- * Fetch version options efficiently:
- *
- * 1. GET /branches → branch options       (1 request)
- * 2. GET /{ns}/{name}/tags → repo git-tag options (1 request)
- *    These are git tags (e.g. v1.0.0, release-2.1) that are valid git refs for
- *    blob and commit lookups. They are NOT the global /tags taxonomy endpoint.
- * 3. GET /last_commit?ref=<preferred> → 1 recent commit option (1 request)
- *
- * Total: 3 requests on open regardless of branch/tag count.
- * Compared to previous implementation: 1 + N×20 requests.
- */
+const historyLimit = 20
+let historyBranch = ''
+let historySeq = 0
+
+// Selecting a SHA while history is in flight should only supersede the file requests.
+const loadHistory = async (branch) => {
+  const request = ++historySeq
+  historyBranch = branch
+  let commits = []
+  let failed = false
+  try {
+    const { data, error } = await useFetchApi(
+      `/${apiPrefix.value}/commits?ref=${encodeURIComponent(branch)}&page=1&per=${historyLimit}`
+    ).json()
+    failed = !!error?.value
+    if (!failed) commits = parseCommitList(data?.value).slice(0, historyLimit)
+  } catch {
+    failed = true
+  }
+  if (request !== historySeq) return
+
+  commitsError.value = failed ? t('models.versionComparison.commitsLoadError') : ''
+  // Keep a selected SHA available when the other selector changes branches.
+  const options = versionOptions.value.filter(o =>
+    o.type === 'branch' || o.value === versionA.value || o.value === versionB.value
+  )
+  const seen = new Set(options.map(o => o.value))
+  allCommits.value = []
+  for (const commit of commits) {
+    const id = getCommitId(commit)
+    if (!id || allCommits.value.some(c => c.id === id)) continue
+    allCommits.value.push({ ...commit, id })
+    if (seen.has(id)) continue
+    seen.add(id)
+    options.push({
+      value: id,
+      type: 'commit',
+      label: `${formatCommitId(id)} — ${commit.message?.slice(0, 40) || ''}`
+    })
+  }
+  versionOptions.value = options
+}
+
 const fetchVersionOptions = async () => {
   if (!props.namespace || !props.name) {
-    versionLoadError.value = 'Repository namespace and name are required to load versions.'
+    versionLoadError.value = t('models.versionComparison.repoRequired')
     return
   }
 
@@ -431,11 +462,7 @@ const fetchVersionOptions = async () => {
   const existingValues = new Set()
 
   try {
-    // 1. Fetch branches and repo-level git tags in parallel
-    const [branchResult, tagResult] = await Promise.all([
-      useFetchApi(`/${apiPrefix.value}/branches`).json(),
-      useFetchApi(`/${apiPrefix.value}/tags`).json()
-    ])
+    const branchResult = await useFetchApi(`/${apiPrefix.value}/branches`).json()
 
     if (seq !== currentRequestSeq) return
 
@@ -452,80 +479,26 @@ const fetchVersionOptions = async () => {
       if (b.name && !existingValues.has(b.name)) {
         existingValues.add(b.name)
         options.push({
-          label: `${b.name} [${t('models.versionComparison.branchType')}]`,
+          label: b.name,
           value: b.name,
           type: 'branch'
         })
       }
     })
 
-    // Repo-level git tags — these have a `name` field representing the tag ref
-    // (e.g. "v1.0", "release-2") and are distinct from the global taxonomy /tags
-    // which have category/scope fields and are not git refs.
-    if (!tagResult.error?.value) {
-      const repoTags = Array.isArray(tagResult.data?.value?.data)
-        ? tagResult.data.value.data : []
-      repoTags
-        .filter((tag) => tag.name && !tag.category && !tag.scope)  // git tags have no taxonomy fields
-        .forEach((tag) => {
-          if (!existingValues.has(tag.name)) {
-            existingValues.add(tag.name)
-            options.push({
-              label: `${tag.name} [${t('models.versionComparison.tagType')}]`,
-              value: tag.name,
-              type: 'tag'
-            })
-          }
-        })
-    }
-
-    if (seq !== currentRequestSeq) return
-
-    if (options.length === 0) {
-      versionOptions.value = []
+    versionOptions.value = options
+    if (!options.length) {
       ElMessage.warning(t('models.versionComparison.noBranchesOrCommits'))
       return
     }
 
-    // 2. Fetch the latest commit on the preferred branch to add as a commit option
-    // This provides commit-level granularity without fetching N×20 commits.
-    const branchNames = options.filter((o) => o.type === 'branch').map((o) => o.value)
-    const preferred = (props.currentBranch && branchNames.includes(props.currentBranch))
-      ? props.currentBranch : branchNames[0]
-
-    if (preferred) {
-      const { data: lastCommitData, error: lastCommitError } = await useFetchApi(
-        `/${apiPrefix.value}/last_commit?ref=${encodeURIComponent(preferred)}`
-      ).json()
-
-      if (seq !== currentRequestSeq) return
-
-      if (!lastCommitError?.value && lastCommitData?.value) {
-        const commitObj = extractCommitObj(lastCommitData.value)
-        const commitId = getCommitId(commitObj)
-        if (commitObj && commitId && !existingValues.has(commitId)) {
-          existingValues.add(commitId)
-          options.push({
-            label: `${commitId.substring(0, 8)} — ${commitObj.message?.substring(0, 40) || ''} [${t('models.versionComparison.commitType')}]`,
-            value: commitId,
-            type: 'commit'
-          })
-          allCommits.value = [commitObj]
-        }
-      }
-    }
-
+    const preferred = existingValues.has(props.currentBranch) ? props.currentBranch : options[0].value
+    await loadHistory(preferred)
     if (seq !== currentRequestSeq) return
 
-    versionOptions.value = options
-
-    // Auto-select: preferred branch as A, second branch (or first tag) as B
-    const alternate = branchNames.find((b) => b !== preferred)
-      || options.filter((o) => o.type === 'tag')[0]?.value
-      || options[0]?.value
-
-    if (!versionA.value) versionA.value = preferred || options[0]?.value || ''
-    if (!versionB.value) versionB.value = alternate || preferred || ''
+    versionA.value = preferred
+    versionB.value = options.find(o => o.value !== preferred)?.value
+      || allCommits.value[1]?.id || preferred
 
     await fetchComparisonData(seq)
   } catch (error) {
@@ -548,7 +521,7 @@ const isNotFoundError = (status, errorValue) => {
 
 const fetchBlobFile = async (filePath, refStr) => {
   if (!refStr) {
-    return { content: null, missing: false, error: `Missing Git ref for ${filePath}` }
+    return { content: null, missing: false, error: t('models.versionComparison.refRequired') }
   }
 
   const url = `/${apiPrefix.value}/blob/${filePath}?ref=${encodeURIComponent(refStr)}`
@@ -566,7 +539,7 @@ const fetchBlobFile = async (filePath, refStr) => {
     return {
       content: null,
       missing: false,
-      error: extractErrorMessage(error.value) || `Failed to load ${filePath}`
+      error: extractErrorMessage(error.value)
     }
   }
 
@@ -574,7 +547,7 @@ const fetchBlobFile = async (filePath, refStr) => {
     return {
       content: null,
       missing: false,
-      error: `Failed to load ${filePath} for ref "${refStr}"`
+      error: t('models.versionComparison.fileError', { filePath, refStr })
     }
   }
 
@@ -585,7 +558,7 @@ const fetchBlobFile = async (filePath, refStr) => {
   try {
     return { content: atob_utf8(data.value.data.content), missing: false, error: null }
   } catch (decodeError) {
-    return { content: null, missing: false, error: `Failed to decode ${filePath}` }
+    return { content: null, missing: false, error: t('models.versionComparison.decodeError', { filePath }) }
   }
 }
 
@@ -593,7 +566,7 @@ const parseJsonFile = (raw, filePath) => {
   try {
     return { value: JSON.parse(raw), error: null }
   } catch (e) {
-    return { value: null, error: `${filePath} is not valid JSON` }
+    return { value: null, error: t('models.versionComparison.invalidJson', { filePath }) }
   }
 }
 
@@ -612,7 +585,7 @@ const fetchCommitMetadata = async (refStr, refType) => {
     const commitId = getCommitId(commitObj)
     if (commitObj && commitId) {
       if (refType === 'commit' && !commitMatchesRef(commitId, refStr)) {
-        return { error: `Commit metadata did not match selected ref "${refStr}"` }
+        return { error: t('models.versionComparison.commitMismatch', { refStr }) }
       }
       return { commit: commitObj }
     }
@@ -624,7 +597,7 @@ const fetchCommitMetadata = async (refStr, refType) => {
   ).json()
 
   if (commitsErr?.value) {
-    return { error: `Failed to load commit metadata for "${refStr}": ${extractErrorMessage(commitsErr.value)}` }
+    return { error: `${t('models.versionComparison.commitError', { refStr })}: ${extractErrorMessage(commitsErr.value)}` }
   }
 
   const commitList = parseCommitList(commitsData?.value)
@@ -632,11 +605,11 @@ const fetchCommitMetadata = async (refStr, refType) => {
   const commitId = getCommitId(commitObj)
 
   if (!commitObj || !commitId) {
-    return { error: `No commit found for ref "${refStr}"` }
+    return { error: t('models.versionComparison.noCommit', { refStr }) }
   }
 
   if (refType === 'commit' && !commitMatchesRef(commitId, refStr)) {
-    return { error: `Commit metadata did not match selected ref "${refStr}"` }
+    return { error: t('models.versionComparison.commitMismatch', { refStr }) }
   }
 
   return { commit: commitObj }
@@ -646,7 +619,7 @@ const fetchSingleVersionData = async (refStr, refType) => {
   const result = emptyVersionData()
 
   if (!refStr) {
-    result.errors.push('A valid Git branch, tag, or commit is required')
+    result.errors.push(t('models.versionComparison.refRequired'))
     return result
   }
 
@@ -665,7 +638,7 @@ const fetchSingleVersionData = async (refStr, refType) => {
     result.date = c.committer_date || c.created_at || ''
     result.message = c.message || ''
   } else if (commitResult.error) {
-    result.errors.push(`Commit metadata: ${commitResult.error}`)
+    result.errors.push(commitResult.error)
   }
 
   if (configResult.missing) {
@@ -761,8 +734,13 @@ const fetchComparisonData = async (seq) => {
   }
 }
 
-const handleVersionChange = () => {
-  fetchComparisonData(++currentRequestSeq)
+const handleVersionChange = (selected) => {
+  const seq = ++currentRequestSeq
+  if (selected && resolveVersionOption(selected).type === 'branch' &&
+      (selected !== historyBranch || commitsError.value)) {
+    loadHistory(selected)
+  }
+  fetchComparisonData(seq)
 }
 
 const retryCurrentRequest = () => {
@@ -770,13 +748,16 @@ const retryCurrentRequest = () => {
     fetchVersionOptions()
     return
   }
-  fetchComparisonData(++currentRequestSeq)
+  const seq = ++currentRequestSeq
+  loadHistory(historyBranch)
+  fetchComparisonData(seq)
 }
 
 // Cancel all outstanding requests when the component fully unmounts
 // (page navigation, v-if removal). For modal close without unmount, see watcher.
 onUnmounted(() => {
   currentRequestSeq++
+  historySeq++
 })
 
 const exportReport = () => {
@@ -844,6 +825,7 @@ watch(() => props.visible, (newVal, oldVal) => {
     // Incrementing the sequence ensures no in-flight response can write state
     // and then appear stale/confusing when the modal reopens.
     currentRequestSeq++
+    historySeq++
     loadingOptions.value = false
     loadingData.value = false
   }

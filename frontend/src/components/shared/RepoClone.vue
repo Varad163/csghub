@@ -22,7 +22,7 @@
     <div v-if="repoType === 'model'" class="relative inline-flex">
       <CsgButton
         class="btn btn-secondary-gray btn-sm modelBtn"
-        name="Compare Versions"
+        :name="$t('models.versionComparison.compare')"
         svgName="git-compare"
         @click="compareModalVisible = true"
       />

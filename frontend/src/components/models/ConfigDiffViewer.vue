@@ -67,12 +67,12 @@
         <!-- Changed Parameters Table -->
         <div v-if="diffResult.changed.length > 0" class="border border-amber-200 rounded overflow-hidden">
           <div class="bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 uppercase tracking-wider flex items-center gap-2">
-            <span>Δ Changed Parameters ({{ diffResult.changed.length }})</span>
+            <span>Δ {{ $t('models.versionComparison.changedParameters') }} ({{ diffResult.changed.length }})</span>
           </div>
           <table class="w-full text-left text-sm">
             <thead class="bg-gray-50 border-b border-amber-200 text-xs text-gray-500 uppercase">
               <tr>
-                <th class="px-4 py-2">{{ $t('models.versionComparison.parameterChanges') }}</th>
+                <th class="px-4 py-2">{{ $t('models.versionComparison.parameter') }}</th>
                 <th class="px-4 py-2 w-1/3">{{ $t('models.versionComparison.versionALabel') }}</th>
                 <th class="px-4 py-2 w-1/3">{{ $t('models.versionComparison.versionBLabel') }}</th>
               </tr>
@@ -90,13 +90,13 @@
         <!-- Added Parameters Table -->
         <div v-if="diffResult.added.length > 0" class="border border-green-200 rounded overflow-hidden">
           <div class="bg-green-50 px-4 py-2 text-xs font-semibold text-green-800 uppercase tracking-wider flex items-center gap-2">
-            <span>+ Added Parameters ({{ diffResult.added.length }})</span>
+            <span>+ {{ $t('models.versionComparison.addedParameters') }} ({{ diffResult.added.length }})</span>
           </div>
           <table class="w-full text-left text-sm">
             <thead class="bg-gray-50 border-b border-green-200 text-xs text-gray-500 uppercase">
               <tr>
-                <th class="px-4 py-2">Parameter</th>
-                <th class="px-4 py-2">Value in Version B</th>
+                <th class="px-4 py-2">{{ $t('models.versionComparison.parameter') }}</th>
+                <th class="px-4 py-2">{{ $t('models.versionComparison.valueB') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-200">
@@ -111,13 +111,13 @@
         <!-- Removed Parameters Table -->
         <div v-if="diffResult.removed.length > 0" class="border border-red-200 rounded overflow-hidden">
           <div class="bg-red-50 px-4 py-2 text-xs font-semibold text-red-800 uppercase tracking-wider flex items-center gap-2">
-            <span>- Removed Parameters ({{ diffResult.removed.length }})</span>
+            <span>- {{ $t('models.versionComparison.removedParameters') }} ({{ diffResult.removed.length }})</span>
           </div>
           <table class="w-full text-left text-sm">
             <thead class="bg-gray-50 border-b border-red-200 text-xs text-gray-500 uppercase">
               <tr>
-                <th class="px-4 py-2">Parameter</th>
-                <th class="px-4 py-2">Value in Version A</th>
+                <th class="px-4 py-2">{{ $t('models.versionComparison.parameter') }}</th>
+                <th class="px-4 py-2">{{ $t('models.versionComparison.valueA') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-200">
@@ -134,14 +134,14 @@
           <el-collapse-item name="unchanged">
             <template #title>
               <span class="text-xs text-gray-500 font-medium px-2">
-                Show Unchanged Parameters ({{ diffResult.unchanged.length }})
+                {{ $t('models.versionComparison.showUnchanged') }} ({{ diffResult.unchanged.length }})
               </span>
             </template>
             <table class="w-full text-left text-sm border border-gray-200 rounded mt-2">
               <thead class="bg-gray-50 text-xs text-gray-500 uppercase">
                 <tr>
-                  <th class="px-4 py-2">Parameter</th>
-                  <th class="px-4 py-2">Value</th>
+                  <th class="px-4 py-2">{{ $t('models.versionComparison.parameter') }}</th>
+                  <th class="px-4 py-2">{{ $t('models.versionComparison.value') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-200 bg-white">
